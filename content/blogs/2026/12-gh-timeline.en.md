@@ -41,15 +41,6 @@ It follows pull requests and issues that:
 
 The events it picks up are comments, approvals / changes requested, replies to review comments, pushes and force-pushes, merges, closes and reopens, review requests, assignments, draft ⇔ ready, and references from other PRs and issues. That should cover most of the things you would get a notification for.
 
-### Details I cared about
-
-- The `▐` at the left edge marks unread blocks. `Space` marks everything as read
-- Consecutive comments by the same person are combined, as in `commented (3)`
-- Your own actions are dimmed. Your own push lighting up your own PR is not news
-- Bot actions get 🤖, so comments from renovate or dependabot stand apart from humans
-- The color of the number tells the state (open / draft / merged / closed)
-- The repository and number are OSC 8 hyperlinks, so you can click them in the terminal to open the page in a browser
-
 ### Your open pull requests
 
 `Tab` switches to a list of the open pull requests you are involved in. This came in v0.7.0.
@@ -62,7 +53,7 @@ The events it picks up are comments, approvals / changes requested, replies to r
    2024/12/07  assigned   owner/other PR#3 Draft idea
 ```
 
-The timeline answers "what just happened"; this list answers "what am I holding right now". In v0.8.0 it also highlights team review requests that nobody has reviewed yet — the kind that sit around because everyone assumes someone else will pick them up.
+The timeline answers "what just happened"; this list answers "what am I holding right now". Since v0.8.0, it highlights team review requests that nobody other than the author has reviewed yet.
 
 ## Install and usage
 
@@ -90,27 +81,32 @@ $ gh timeline -dump
 
 You can also install it as a standalone command with `go install github.com/ToshihitoKon/gh-timeline/cmd/gh-timeline@latest`.
 
-## Under the hood
+## GraphQL API cost
 
-It is written in Go, with [Bubble Tea](https://github.com/charmbracelet/bubbletea) and [Lip Gloss](https://github.com/charmbracelet/lipgloss) for the TUI, and calls the GitHub API through [go-gh](https://github.com/cli/go-gh).
+Since it keeps polling, it matters how much of GitHub's API rate limit it uses. The GraphQL API allows 5,000 points per user per hour, and if you use the same token as `gh` and other tools, they share that budget. Once it runs out, not only gh-timeline but also other `gh` commands using the same token stop working.
 
-### One GraphQL search for everything
+One gh-timeline poll costs:
 
-The four conditions above (`author:@me` / `assignee:@me` / `user-review-requested:@me` / `reviewed-by:@me`) go out in one GraphQL `search`, which also fetches the latest 10 `timelineItems` and `reviews` for each PR and issue. It looks only at items whose `updatedAt` moved since the last poll, and tells events already shown by their IDs.
+- **13 points usually**: 12 for the timeline searches and 1 for the open pull request list
+- **49 points at most**: when all four search conditions have many hits and each pages up to its limit of 100 results
 
-What tripped me up was that GitHub's timeline is less straightforward than I expected:
+Search results are fetched 25 per page. GraphQL cost is roughly proportional to the number of items requested, while from the second poll on the search covers only the ten-odd minutes since the previous one, so there are usually just a few hits. A small page keeps the usual cost down.
 
-- **Reviews created by replying to an existing thread are not in `timelineItems`.** Only `updatedAt` moves and there is nothing to show, so reviews are fetched separately from `reviews`
-- **Referencing an issue with `Closes #34` leaves only a `CrossReferencedEvent` on the issue.** Without it, you get "something changed, but who knows what"
-- **A commit's time is its `committedDate`, not when it was pushed.** A commit written yesterday and pushed today shows up under yesterday. So it fetches the branch's push history (REST) and shows commits at their push time
-- **A `ClosedEvent` is recorded a second after a merge.** Merged PRs would show both `merged` and `closed`, so one is dropped
-- **In GraphQL, a `Bot`'s `login` has no `[bot]` suffix.** Unlike REST, so it checks `__typename` to tell bots apart
+Per hour, that is:
 
-I also kept an eye on GraphQL query cost; the number of items fetched is a balance between cost and roughly how much happens within one polling interval.
+| Interval | Usual (13 pt/poll) | Worst (49 pt/poll) |
+|---|---|---|
+| 5 min (default) | 156 pt | 588 pt |
+| 2 min | 390 pt | 1,470 pt |
+| 1 min (minimum) | 780 pt | 2,940 pt |
 
-### Releases
+This is why the minimum `-interval` is 1 minute. At 30 seconds, the worst case would be 5,880 points per hour, over the limit (up to v0.4.1, 30 seconds was accepted; v0.5.0 raised the minimum to 1 minute for this reason).
 
-PRs are squash-merged with Conventional Commits titles. release-please writes CHANGES.md and the release PR, and merging it lets GoReleaser upload the binaries and then publish the Release. `gh extension upgrade` ignores draft Releases, so nobody picks up a Release before its binaries are there.
+A few more notes:
+
+- `-dump` does not fetch the open pull request list, so it costs 12 points usually and 48 at most
+- Starting with a long `-since` makes the first poll more likely to hit many results and page
+- To find when commits were pushed, it fetches the branch's push history with the REST API for pull requests with new commits. That counts against the separate REST limit (5,000 requests per hour), and branches without new commits reuse the previous result. At most 4 of these requests run at once, to stay clear of the secondary rate limit
 
 ## Limitations
 
@@ -121,4 +117,4 @@ PRs are squash-merged with Conventional Commits titles. release-please writes CH
 
 ---
 
-Rather than chasing GitHub notifications or email, I like keeping this in a corner of the terminal and noticing when something moved. If you use it in tmux, the README's Tips section covers setting up the mouse wheel and links.
+If you use it in tmux, the README's Tips section covers setting up the mouse wheel and links.
